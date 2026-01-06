@@ -1,0 +1,1 @@
+This project compares CPU and GPU implementations of fundamental parallel algorithms (reduction and prefix scan) to understand how hardware architecture impacts software performance.
