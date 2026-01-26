@@ -1,5 +1,6 @@
 build/
-*.o
-*.out
 *.exe
-*.log
+*.out
+*.obj
+*.pdb
+*.ilk
