@@ -1,63 +1,65 @@
 #include <cuda_runtime.h>
+#include <vector>
 
 #define BLOCK_SIZE 256
 
-__global__ void reduceKernel(const int *input, long long *blockSums, int N) {
-  int globalIdx = blockIdx.x * blockDim.x + threadIdx.x;
-  __shared__ long long sdata[BLOCK_SIZE];
+__global__ void reduceKernel(const int* input,
+                             long long* blockSums,
+                             int N)
+{
+    __shared__ long long sdata[BLOCK_SIZE];
 
-  sdata[threadIdx.x] = (globalIdx < N) ? input[globalIdx] : 0;
-  __syncthreads();
+    int tid = threadIdx.x;
+    int globalIdx = blockIdx.x * blockDim.x + tid;
 
-  // Inter-warp reduction
-  for (int stride = blockDim.x / 2; stride > 32; stride >>= 1) {
-    if (threadIdx.x < stride)
-      sdata[threadIdx.x] += sdata[threadIdx.x + stride];
+    // Load global memory into shared memory
+    sdata[tid] = (globalIdx < N) ? input[globalIdx] : 0;
     __syncthreads();
-  }
 
-  // Warp-level reduction
-  if (threadIdx.x < 32) {
-    sdata[threadIdx.x] += sdata[threadIdx.x + 32];
-    sdata[threadIdx.x] += sdata[threadIdx.x + 16];
-    sdata[threadIdx.x] += sdata[threadIdx.x + 8];
-    sdata[threadIdx.x] += sdata[threadIdx.x + 4];
-    sdata[threadIdx.x] += sdata[threadIdx.x + 2];
-    sdata[threadIdx.x] += sdata[threadIdx.x + 1];
-  }
+    // Tree-based reduction inside a block
+    for (int stride = blockDim.x / 2; stride > 0; stride >>= 1) {
+        if (tid < stride)
+            sdata[tid] += sdata[tid + stride];
+        __syncthreads();
+    }
 
-  if (threadIdx.x == 0)
-    blockSums[blockIdx.x] = sdata[0];
+    // Write one sum per block
+    if (tid == 0)
+        blockSums[blockIdx.x] = sdata[0];
 }
 
-long long gpuReduceSum(const std::vector<int> &data) {
-  int N = data.size();
-  if (N == 0)
-    return 0;
+long long gpuReduceSum(const std::vector<int>& data)
+{
+    int N = data.size();
+    if (N == 0) return 0;
 
-  int numBlocks = (N + BLOCK_SIZE - 1) / BLOCK_SIZE;
+    int numBlocks = (N + BLOCK_SIZE - 1) / BLOCK_SIZE;
 
-  int *d_input = nullptr;
-  long long *d_blockSums = nullptr;
+    int* d_input;
+    long long* d_blockSums;
 
-  cudaMalloc((void **)&d_input, N * sizeof(int));
-  cudaMalloc((void **)&d_blockSums, numBlocks * sizeof(long long));
+    cudaMalloc(&d_input, N * sizeof(int));
+    cudaMalloc(&d_blockSums, numBlocks * sizeof(long long));
 
-  cudaMemcpy(d_input, data.data(), N * sizeof(int), cudaMemcpyHostToDevice);
+    cudaMemcpy(d_input, data.data(),
+               N * sizeof(int),
+               cudaMemcpyHostToDevice);
 
-  reduceKernel<<<numBlocks, BLOCK_SIZE>>>(d_input, d_blockSums, N);
-  cudaDeviceSynchronize();
+    reduceKernel<<<numBlocks, BLOCK_SIZE>>>(d_input, d_blockSums, N);
+    cudaDeviceSynchronize();
 
-  std::vector<long long> h_blockSums(numBlocks);
-  cudaMemcpy(h_blockSums.data(), d_blockSums, numBlocks * sizeof(long long),
-             cudaMemcpyDeviceToHost);
+    std::vector<long long> h_blockSums(numBlocks);
+    cudaMemcpy(h_blockSums.data(), d_blockSums,
+               numBlocks * sizeof(long long),
+               cudaMemcpyDeviceToHost);
 
-  long long finalSum = 0;
-  for (long long val : h_blockSums)
-    finalSum += val;
+    // Final reduction on CPU
+    long long finalSum = 0;
+    for (long long v : h_blockSums)
+        finalSum += v;
 
-  cudaFree(d_input);
-  cudaFree(d_blockSums);
+    cudaFree(d_input);
+    cudaFree(d_blockSums);
 
-  return finalSum;
+    return finalSum;
 }
